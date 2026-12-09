@@ -1,15 +1,16 @@
-# Twogether — primer código
+Twogether · primera versión DEMO
 
-## Requisitos
-- Windows 10/11
-- Node.js LTS instalado
-- Visual Studio Code
+Requisitos: Node.js instalado.
 
-## Cómo ejecutar
+Para iniciar:
 1. Abrí esta carpeta en Visual Studio Code.
-2. Abrí Terminal > New Terminal.
-3. Ejecutá `npm install`.
-4. Cuando termine, ejecutá `npm run dev`.
-5. Abrí `http://localhost:3000` en tu navegador.
+2. Abrí una terminal en la carpeta donde está package.json.
+3. Ejecutá: npm.cmd install
+4. Ejecutá: npm.cmd run dev
+5. Abrí http://localhost:3000
 
-Para detener el servidor: volvé a la terminal y presioná Ctrl + C.
+Esta versión se identifica como DEMO LOCAL. Los datos se guardan en el
+navegador actual y no se sincronizan entre personas o dispositivos.
+
+Consultá README.md para usar la aplicación y SUPABASE_SETUP.md para conocer
+lo que falta para conectar cuentas y sincronización real.

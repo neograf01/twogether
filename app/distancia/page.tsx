@@ -1,43 +1,83 @@
-
 "use client";
 
-import { useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AppShell, DemoNotice, PageIntro } from "../components";
+import { createSupabaseBrowserClient } from "../../lib/supabase/browser";
+import { haversineKm } from "../../lib/distance";
+
+type Country = { code: string; name: string };
+type Region = { code: string; name: string };
+type City = { id: string; name: string; latitude: number; longitude: number };
+type Location = { user_id: string; country_code: string; country_name: string; region_code: string | null; region_name: string | null; city_id: string; city_name: string; latitude: number; longitude: number; updated_at: string };
+type CoupleData = { couple: { id: string; name: string } | null; members?: { user_id: string; display_name: string }[]; locations: Location[]; userId?: string };
+
+function WorldMap({ mine, partner }: { mine?: Location; partner?: Location }) {
+  const point = (loc?: Location) => loc ? { x: 30 + (loc.longitude + 180) / 360 * 660, y: 18 + (90 - loc.latitude) / 180 * 280 } : null;
+  const a = point(mine), b = point(partner);
+  return <svg className="distance-map" viewBox="0 0 720 320" role="img" aria-label="Mapa mundial con las ciudades seleccionadas">
+    <rect width="720" height="320" rx="18" fill="#fff9fc" />
+    <path className="map-land" d="M74 73 100 49 145 42 177 55 195 83 184 105 166 111 158 141 137 150 126 181 108 178 96 149 77 133 64 105ZM179 166 207 176 220 204 213 229 202 270 187 286 175 255 168 224 158 199ZM301 67 331 54 352 65 361 85 347 99 330 94 319 112 304 102 288 86ZM338 114 363 107 382 129 379 159 369 186 355 221 342 213 330 183 322 155ZM389 60 421 44 465 50 481 68 468 83 435 83 422 99 401 91 389 76ZM412 100 449 89 486 97 502 117 490 139 471 146 463 172 442 178 429 153 413 142ZM493 70 535 56 574 67 607 86 613 106 587 118 560 109 542 124 521 111 501 96ZM548 160 576 153 596 169 585 186 557 184Z" />
+    {a && b && <><path className="map-link" d={`M${a.x} ${a.y} Q${(a.x + b.x) / 2} ${Math.min(a.y, b.y) - 42} ${b.x} ${b.y}`} /><circle className="map-dot mine" cx={a.x} cy={a.y} r="7" /><circle className="map-dot partner" cx={b.x} cy={b.y} r="7" /></>}
+    {a && !b && <circle className="map-dot mine" cx={a.x} cy={a.y} r="7" />}{b && !a && <circle className="map-dot partner" cx={b.x} cy={b.y} r="7" />}
+    {!a && !b && <text x="360" y="168" textAnchor="middle" className="map-placeholder">Elegí una ciudad para ubicarla en el mapa</text>}
+  </svg>;
+}
+
+function LocationPicker({ title, initial, onSave, disabled }: { title: string; initial?: Location; onSave: (city: City, country: Country, region?: Region) => Promise<void>; disabled?: boolean }) {
+  const [countries, setCountries] = useState<Country[]>([]), [regions, setRegions] = useState<Region[]>([]), [cities, setCities] = useState<City[]>([]), [regionsLoaded, setRegionsLoaded] = useState(false);
+  const [country, setCountry] = useState<Country | null>(null), [region, setRegion] = useState<Region | null>(null), [query, setQuery] = useState(""), [city, setCity] = useState<City | null>(null);
+  const [loading, setLoading] = useState(false), [saving, setSaving] = useState(false), [error, setError] = useState("");
+  useEffect(() => { fetch("/api/geography/countries").then((r) => { if (!r.ok) throw new Error(); return r.json(); }).then(setCountries).catch(() => setError("No se pudo cargar la lista de países.")); }, []);
+  useEffect(() => { if (!country) { setRegions([]); setRegionsLoaded(false); return; } setRegionsLoaded(false); setLoading(true); fetch(`/api/geography/regions?country=${country.code}`).then((r) => { if (!r.ok) throw new Error(); return r.json(); }).then((rows) => { setRegions(rows); setRegionsLoaded(true); }).catch(() => setError("No se pudieron cargar las regiones. Revisá tu conexión e intentá nuevamente.")).finally(() => setLoading(false)); }, [country?.code]);
+  useEffect(() => { if (initial && countries.length && !country) { const found = countries.find((item) => item.code === initial.country_code); if (found) { setCountry(found); setQuery(initial.city_name); setCity({ id: initial.city_id, name: initial.city_name, latitude: initial.latitude, longitude: initial.longitude }); } } }, [initial?.city_id, countries.length]);
+  useEffect(() => { if (initial?.region_code && regions.length && !region) setRegion(regions.find((item) => item.code === initial.region_code) ?? null); }, [initial?.region_code, regions.length]);
+  useEffect(() => {
+    if (!country || !regionsLoaded || (regions.length > 0 && !region) || query.trim().length < 2) { setCities([]); return; }
+    const controller = new AbortController(); const timer = window.setTimeout(() => { setLoading(true); fetch(`/api/geography/cities?country=${country.code}&region=${encodeURIComponent(region?.code ?? "")}&q=${encodeURIComponent(query.trim())}`, { signal: controller.signal }).then(async (r) => { const body = await r.json(); if (!r.ok) throw new Error(body.error ?? "No se pudieron buscar ciudades."); return body; }).then((rows) => setCities(Array.isArray(rows) ? rows : [])).catch((e) => { if (e.name !== "AbortError") setError(e.message ?? "No se pudieron buscar ciudades."); }).finally(() => setLoading(false)); }, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [country?.code, regionsLoaded, regions.length, region?.code, query]);
+  async function save() { if (!country || !city) return; setSaving(true); setError(""); try { await onSave(city, country, region ?? undefined); } catch (e) { setError(e instanceof Error ? e.message : "No se pudo guardar la ubicación."); } finally { setSaving(false); } }
+  return <section className="panel distance-location-card"><div className="panel-heading"><div><p className="eyebrow">UBICACIÓN COMPARTIDA</p><h2>{title}</h2></div><span className="heading-flower">♡</span></div>
+    {initial && <p className="distance-current"><strong>{initial.city_name}</strong>{initial.region_name ? ` · ${initial.region_name}` : ""} · {initial.country_name}<small>Actualizada {new Date(initial.updated_at).toLocaleString("es-AR")}</small></p>}
+    <label className="field-label">País<select value={country?.code ?? ""} disabled={disabled} onChange={(e) => { const value = countries.find((item) => item.code === e.target.value) ?? null; setCountry(value); setRegion(null); setCity(null); setQuery(""); setCities([]); }}><option value="">Seleccioná un país</option>{countries.map((item) => <option key={item.code} value={item.code}>{item.name}</option>)}</select></label>
+    <label className="field-label">Provincia / estado / región<select value={region?.code ?? ""} disabled={disabled || !country || !regionsLoaded || !regions.length} onChange={(e) => { setRegion(regions.find((item) => item.code === e.target.value) ?? null); setCity(null); setQuery(""); }}><option value="">{!country ? "Primero elegí un país" : !regionsLoaded ? "Cargando regiones…" : regions.length ? "Seleccioná una región" : "Este país no tiene regiones en el catálogo"}</option>{regions.map((item) => <option key={item.code} value={item.code}>{item.name}</option>)}</select></label>
+    <label className="field-label">Buscar ciudad o localidad<input value={query} disabled={disabled || !country} onChange={(e) => { setQuery(e.target.value); setCity(null); }} placeholder="Escribí al menos dos letras" autoComplete="off" /></label>
+    {cities.length > 0 && <label className="field-label">Resultados<select value={city?.id ?? ""} onChange={(e) => setCity(cities.find((item) => item.id === e.target.value) ?? null)}><option value="">Elegí una ciudad</option>{cities.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
+    {loading && <p className="field-help">Buscando…</p>}{query.length >= 2 && !loading && !cities.length && <p className="field-help">No encontramos coincidencias. Probá otro nombre o revisá la región.</p>}
+    <button className="button button-secondary" type="button" disabled={disabled || !city || !country || saving} onClick={save}>{saving ? "Guardando…" : initial ? "Actualizar mi ciudad" : "Guardar mi ciudad"}</button>{error && <p className="form-error" role="alert">{error}</p>}
+    <small className="geo-credit">Datos geográficos: Countries States Cities Database (ODbL).</small>
+  </section>;
+}
 
 export default function Distancia() {
-  const [ciudad1, setCiudad1] = useState("");
-  const [ciudad2, setCiudad2] = useState("");
-
-  return (
-    <main style={{
-      minHeight: "100vh",
-      padding: "40px 20px",
-      textAlign: "center",
-      background: "#f5f3ff",
-      color: "#49333d"
-    }}>
-      <h1>📍 Nuestra distancia</h1>
-
-      <p>La distancia no impide estar conectados.</p>
-
-      <input
-        placeholder="Tu ciudad"
-        value={ciudad1}
-        onChange={(e) => setCiudad1(e.target.value)}
-      />
-
-      <br /><br />
-
-      <input
-        placeholder="La ciudad de esa persona"
-        value={ciudad2}
-        onChange={(e) => setCiudad2(e.target.value)}
-      />
-
-      <p>
-        ♡ Dos lugares, una conexión ♡
-      </p>
-
-      <a href="/">Volver al inicio</a>
-    </main>
-  );
+  const supabase = useMemo(() => createSupabaseBrowserClient(), []);
+  const [email, setEmail] = useState(""), [password, setPassword] = useState(""), [displayName, setDisplayName] = useState(""), [signedIn, setSignedIn] = useState(false), [authReady, setAuthReady] = useState(false);
+  const [data, setData] = useState<CoupleData | null>(null), [invite, setInvite] = useState(""), [message, setMessage] = useState(""), [busy, setBusy] = useState(false), [connection, setConnection] = useState("Conectando…"), [realtimeAttempt, setRealtimeAttempt] = useState(0);
+  const retryCount = useRef(0);
+  const reload = useCallback(async () => { const response = await fetch("/api/distance", { cache: "no-store" }); const body = await response.json(); if (response.ok) setData(body); else { setData(null); if (response.status !== 401) setMessage(body.error ?? "No se pudo cargar Distancia."); } }, []);
+  useEffect(() => { if (!supabase) { setAuthReady(true); return; } void supabase.auth.getSession().then(({ data: result }) => { setSignedIn(Boolean(result.session)); setAuthReady(true); }); const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => { setSignedIn(Boolean(session)); setAuthReady(true); }); return () => listener.subscription.unsubscribe(); }, [supabase]);
+  useEffect(() => { if (signedIn) void reload(); else setData(null); }, [signedIn, reload]);
+  useEffect(() => { const coupleId = data?.couple?.id; if (!supabase || !coupleId) return; let disposed = false, timer: ReturnType<typeof setTimeout> | undefined; setConnection("Conectando…");
+    const channel = supabase.channel(`distance-${coupleId}`).on("postgres_changes", { event: "*", schema: "public", table: "couple_locations", filter: `couple_id=eq.${coupleId}` }, () => { void reload(); }).subscribe((status) => { if (disposed) return; if (status === "SUBSCRIBED") { retryCount.current = 0; if (timer) clearTimeout(timer); setConnection("En tiempo real"); } else { setConnection("Reconectando…"); if (timer) clearTimeout(timer); const delay = Math.min(1000 * 2 ** retryCount.current, 15000); retryCount.current += 1; timer = setTimeout(() => { void reload(); setRealtimeAttempt((attempt) => attempt + 1); }, delay); } });
+    return () => { disposed = true; if (timer) clearTimeout(timer); void supabase.removeChannel(channel); };
+  }, [supabase, data?.couple?.id, reload, realtimeAttempt]);
+  const mine = data?.locations.find((item) => item.user_id === data.userId), partner = data?.locations.find((item) => item.user_id !== data.userId), km = mine && partner ? haversineKm(mine, partner) : null;
+  async function authenticate(kind: "login" | "signup", event?: FormEvent) { event?.preventDefault(); if (!supabase) return; setBusy(true); setMessage(""); const result = kind === "login" ? await supabase.auth.signInWithPassword({ email: email.trim(), password }) : await supabase.auth.signUp({ email: email.trim(), password, options: { data: { display_name: displayName.trim() } } }); setBusy(false); if (result.error) setMessage(result.error.message); else if (kind === "signup" && !result.data.session) setMessage("Cuenta creada. Confirmá el registro desde tu correo y después iniciá sesión."); else setMessage("Sesión iniciada."); }
+  async function coupleAction(kind: "create" | "invite" | "accept") { if (!supabase) return; setBusy(true); setMessage(""); let error: Error | null = null;
+    if (kind === "create") { const result = await supabase.rpc("create_couple_space", { space_name: "Nuestro espacio" }); error = result.error; if (!error) { const invitation = await supabase.rpc("create_couple_invite", { target_couple: result.data }); error = invitation.error; if (!error) { setInvite(invitation.data as string); setMessage("Espacio creado. Compartí este código con la otra persona."); } } }
+    if (kind === "invite" && data?.couple) { const result = await supabase.rpc("create_couple_invite", { target_couple: data.couple.id }); error = result.error; if (!error) { setInvite(result.data as string); setMessage("Código creado; vence en 48 horas."); } }
+    if (kind === "accept") { const result = await supabase.rpc("accept_couple_invite", { invite_token: invite.trim().replace(/[-\s]/g, "") }); error = result.error; if (!error) { setInvite(""); setMessage("Invitación aceptada. Ya comparten el espacio."); } }
+    setBusy(false); if (error) setMessage(error.message); else await reload();
+  }
+  async function saveLocation(city: City, country: Country, region?: Region) { const response = await fetch("/api/distance/location", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ countryCode: country.code, cityId: city.id, cityName: city.name, regionCode: region?.code ?? "" }) }); const body = await response.json(); if (!response.ok) throw new Error(body.error ?? "No se pudo guardar."); await reload(); }
+  return <AppShell><main className="page-wrap app-page distance-page">
+    <PageIntro eyebrow="CERCA, AUNQUE HAYA KILÓMETROS" title="Nuestra distancia" description="Elegí voluntariamente sus ciudades y compartan la distancia entre ustedes." icon="📍" />
+    {!supabase && <DemoNotice>La conexión de Supabase todavía no está configurada. Agregá sus variables locales y aplicá la migración para habilitar cuentas y sincronización.</DemoNotice>}
+    {!supabase ? <section className="panel distance-setup"><h2>Activar Distancia compartida</h2><p>Necesita la URL y la clave pública de Supabase en <code>.env.local</code> y aplicar la migración <code>supabase/distance.sql</code>.</p></section> : !authReady ? <p role="status">Cargando sesión…</p> : !signedIn ? <section className="panel distance-auth"><h2>Ingresá a tu cuenta</h2><p>Usá tu cuenta Supabase Auth o creá una. No se usa GPS; solo se comparte con integrantes del espacio de pareja.</p><form className="form-stack" onSubmit={(e) => void authenticate("login", e)}><label className="field-label">Nombre (al crear la cuenta)<input value={displayName} onChange={(e) => setDisplayName(e.target.value)} autoComplete="name" /></label><label className="field-label">Correo<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" /></label><label className="field-label">Contraseña<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} autoComplete="current-password" /></label><div className="distance-auth-actions"><button className="button button-primary" disabled={busy}>Iniciar sesión</button><button type="button" className="button button-secondary" disabled={busy || !displayName.trim() || !email || password.length < 8} onClick={() => void authenticate("signup")}>Crear cuenta</button></div></form>{message && <p className="inline-message" role="status">{message}</p>}</section> : !data?.couple ? <section className="panel distance-setup"><h2>Vinculen sus cuentas</h2><p>Una persona crea el espacio y comparte el código. La otra inicia sesión con su propia cuenta y acepta la invitación.</p><button className="button button-primary" disabled={busy} onClick={() => void coupleAction("create")}>Crear espacio e invitación</button>{invite && <p className="distance-invite-code">{invite}<button className="text-link" onClick={() => void navigator.clipboard?.writeText(invite)}>Copiar</button></p>}<form className="join-form" onSubmit={(e) => { e.preventDefault(); void coupleAction("accept"); }}><label className="field-label">Código de invitación<input value={invite} onChange={(e) => setInvite(e.target.value)} placeholder="Pegá el código recibido" autoComplete="off" /></label><button className="button button-secondary" disabled={busy || !invite.trim()}>Aceptar invitación</button></form>{message && <p className="inline-message" role="status">{message}</p>}</section> : <>
+      <div className="distance-toolbar"><p className="connection-state"><span className={connection === "En tiempo real" ? "connected-dot" : ""} />{connection}</p><button className="text-link" onClick={async () => { await supabase?.auth.signOut(); }}>Cerrar sesión</button></div>
+      {data.members?.length === 1 && <div className="panel distance-setup"><h2>Invitá a tu pareja</h2><p>El espacio todavía espera a la segunda persona.</p><button className="button button-secondary" onClick={() => void coupleAction("invite")}>Crear código de invitación</button>{invite && <p className="distance-invite-code">{invite}<button className="text-link" onClick={() => void navigator.clipboard?.writeText(invite)}>Copiar</button></p>}<form className="join-form" onSubmit={(e) => { e.preventDefault(); void coupleAction("accept"); }}><label className="field-label">¿Tenés un código?<input value={invite} onChange={(e) => setInvite(e.target.value)} /></label><button className="button button-secondary" disabled={busy || !invite.trim()}>Aceptar invitación</button></form></div>}
+      {data.members?.length === 2 && <><div className="distance-cards"><LocationPicker title="Mi ubicación" initial={mine} onSave={saveLocation} /><LocationPicker title="Ubicación de mi pareja" initial={partner} onSave={saveLocation} disabled /></div><section className="panel distance-result distance-shared-result"><p className="eyebrow">DOS CIUDADES, UNA CONEXIÓN</p><WorldMap mine={mine} partner={partner} /><div className="distance-members"><span>📍 {mine?.city_name ?? "Falta elegir ciudad"}</span><span>♡</span><span>📍 {partner?.city_name ?? "Falta elegir ciudad"}</span></div><div className="distance-number">{km === null ? "—" : new Intl.NumberFormat("es-AR").format(Math.round(km))} <span>km</span></div><p>{km === null ? "Cuando ambos guarden una ciudad, aparecerá la distancia en línea recta." : "Distancia aproximada entre los centros de ambas ciudades, calculada con sus coordenadas."}</p></section></>}
+      {message && <p className="inline-message" role="status">{message}</p>}
+    </>}
+  </main></AppShell>;
 }

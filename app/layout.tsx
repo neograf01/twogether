@@ -3,7 +3,7 @@ import "./styles.css";
 
 export const metadata: Metadata = {
   title: "Twogether",
-  description: "Cada momento nos une.",
+  description: "Un espacio para compartir momentos, sorpresas y recuerdos.",
 };
 
 export default function RootLayout({
